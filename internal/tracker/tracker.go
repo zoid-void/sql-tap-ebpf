@@ -190,6 +190,8 @@ func (t *Tracker) processBackend(cs *connState, msg *pgproto.Message, ev *captur
 			PID:          ev.PID,
 			FD:           ev.FD,
 		}
+		cs.pendingQuery = ""
+		cs.pendingArgs = nil
 		return qe
 
 	case pgproto.MsgErrorResponse:
@@ -213,11 +215,33 @@ func (t *Tracker) processBackend(cs *connState, msg *pgproto.Message, ev *captur
 			PID:       ev.PID,
 			FD:        ev.FD,
 		}
+		cs.pendingQuery = ""
+		cs.pendingArgs = nil
 		return qe
 
 	case pgproto.MsgReadyForQuery:
 		rq, _ := pgproto.ParseReadyForQuery(msg)
 		if rq != nil {
+			// If we still have a pending query but never saw CommandComplete,
+			// the response was likely truncated (>16KB). Emit a synthetic event
+			// so the query is still reported.
+			if cs.pendingQuery != "" {
+				now := t.tsToTime(ev.TimestampNS)
+				qe := &event.QueryEvent{
+					ID:        fmt.Sprintf("%d-%d-%d", ev.TGID, ev.FD, ev.TimestampNS),
+					Op:        cs.pendingOp,
+					Query:     cs.pendingQuery,
+					Args:      cs.pendingArgs,
+					StartTime: cs.queryStart,
+					Duration:  now.Sub(cs.queryStart),
+					TGID:      ev.TGID,
+					PID:       ev.PID,
+					FD:        ev.FD,
+				}
+				cs.pendingQuery = ""
+				cs.pendingArgs = nil
+				return qe
+			}
 			cs.pendingQuery = ""
 			cs.pendingArgs = nil
 		}
